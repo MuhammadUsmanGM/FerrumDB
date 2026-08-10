@@ -5,6 +5,7 @@ use tokio::sync::RwLock;
 use tracing::{info, warn, error};
 use serde::{Serialize, Deserialize};
 use serde_json::Value;
+use crc32fast::Hasher;
 
 use crate::error::FerrumError;
 use crate::io::{AsyncFileSystem, AsyncFile, DiskFileSystem};
@@ -12,6 +13,24 @@ use crate::metrics::Metrics;
 
 use std::time::{SystemTime, Duration, Instant};
 use tokio::sync::Mutex;
+
+/// Size of CRC32 checksum in bytes.
+const CRC32_SIZE: usize = 4;
+
+/// Size of length prefix in bytes.
+const LEN_PREFIX_SIZE: usize = 8;
+
+/// Statistics about the database.
+pub struct DbStats {
+    /// Total number of keys in the database.
+    pub key_count: usize,
+    /// Size of the database file on disk in bytes.
+    pub disk_size_bytes: u64,
+    /// Estimated memory usage of the in-memory index in bytes.
+    pub index_memory_estimate: usize,
+    /// Number of keys that have expired but not yet been removed.
+    pub expired_keys: usize,
+}
 
 /// Controls how often writes are flushed to disk for durability.
 #[derive(Debug, Clone)]
@@ -22,6 +41,39 @@ pub enum FsyncPolicy {
     Periodic(Duration),
     /// Never sync automatically (fastest, least durable).
     Never,
+}
+
+impl FsyncPolicy {
+    /// Parse a string into an FsyncPolicy.
+    /// 
+    /// Supported formats:
+    /// - "always" → Always
+    /// - "never" → Never
+    /// - "periodic" → Periodic(100ms)
+    /// - "periodic:<ms>" → Periodic(<ms>ms)
+    pub fn parse(value: &str) -> Result<Self, FerrumError> {
+        let value = value.trim().to_lowercase();
+        match value.as_str() {
+            "always" => Ok(FsyncPolicy::Always),
+            "never" => Ok(FsyncPolicy::Never),
+            "periodic" => Ok(FsyncPolicy::Periodic(Duration::from_millis(100))),
+            _ => {
+                if let Some(ms) = value.strip_prefix("periodic:") {
+                    let ms: u64 = ms.parse().map_err(|_| {
+                        FerrumError::InvalidConfig("fsync periodic ms must be a number".into())
+                    })?;
+                    if ms == 0 {
+                        return Err(FerrumError::InvalidConfig("fsync periodic ms must be > 0".into()));
+                    }
+                    Ok(FsyncPolicy::Periodic(Duration::from_millis(ms)))
+                } else {
+                    Err(FerrumError::InvalidConfig(
+                        "fsync must be always|never|periodic[:ms]".into(),
+                    ))
+                }
+            }
+        }
+    }
 }
 
 /// Wrapper for serde_json::Value that serializes as a JSON string in bincode.
@@ -123,6 +175,10 @@ pub struct StorageEngine {
     last_sync: Mutex<Instant>,
     /// Operation metrics for observability
     metrics: Arc<Metrics>,
+    /// Auto-compaction threshold (ratio of dead keys to trigger compaction)
+    auto_compact_threshold: Mutex<Option<f64>>,
+    /// Counter for writes since last compaction check
+    write_counter: Mutex<u64>,
 }
 
 impl StorageEngine {
@@ -166,20 +222,44 @@ impl StorageEngine {
                 let mut cursor: u64 = 0;
                 while (cursor as usize) < buffer.len() {
                     // Read size prefix (u64)
-                    if (cursor as usize) + 8 > buffer.len() { break; }
-                    let size_bytes: [u8; 8] = buffer[cursor as usize..(cursor as usize) + 8].try_into().unwrap();
+                    if (cursor as usize) + LEN_PREFIX_SIZE > buffer.len() { break; }
+                    let size_bytes: [u8; 8] = buffer[cursor as usize..(cursor as usize) + LEN_PREFIX_SIZE].try_into()
+                        .map_err(|_| FerrumError::Corruption("Invalid size prefix".to_string()))?;
                     let size = u64::from_le_bytes(size_bytes);
-                    let data_offset = cursor + 8;
+                    let crc_offset = cursor + LEN_PREFIX_SIZE as u64;
+                    let data_offset = crc_offset + CRC32_SIZE as u64;
 
-                    if (data_offset as usize) + (size as usize) > buffer.len() {
+                    // size includes CRC32 + data, so data size = size - CRC32_SIZE
+                    let data_size = size as usize - CRC32_SIZE;
+                    if (data_offset as usize) + data_size > buffer.len() {
                         warn!("Incomplete record at end of log, truncating during next write.");
                         break;
                     }
 
-                    let entry_data = &buffer[data_offset as usize..(data_offset as usize) + (size as usize)];
+                    // Read and verify CRC32 checksum
+                    let crc_bytes: [u8; 4] = buffer[crc_offset as usize..(crc_offset as usize) + CRC32_SIZE].try_into()
+                        .map_err(|_| FerrumError::Corruption("Invalid CRC32".to_string()))?;
+                    let stored_crc = u32::from_le_bytes(crc_bytes);
+                    let entry_data = &buffer[data_offset as usize..(data_offset as usize) + data_size];
+                    
+                    // Verify CRC32
+                    let mut hasher = Hasher::new();
+                    hasher.update(entry_data);
+                    let calculated_crc = hasher.finalize();
+                    
+                    if stored_crc != calculated_crc {
+                        warn!(
+                            "CRC32 mismatch at offset {} (stored: {:08x}, calculated: {:08x}). \
+                             Data corruption detected. Stopping recovery; {} entries recovered.",
+                            cursor, stored_crc, calculated_crc, index.len()
+                        );
+                        break;
+                    }
+
                     match bincode::deserialize::<LogOp>(entry_data) {
                         Ok(op) => {
-                            Self::apply_op_to_index(&mut index, &op, data_offset, size);
+                            // Store the data size (without CRC32) in the index
+                            Self::apply_op_to_index(&mut index, &op, data_offset, data_size as u64);
                         }
                         Err(e) => {
                             // A crash between writing the length prefix and finishing the
@@ -195,7 +275,7 @@ impl StorageEngine {
                             break;
                         }
                     }
-                    cursor = data_offset + size;
+                    cursor = data_offset + (data_size as u64);
                 }
                 write_offset = cursor;
             }
@@ -213,6 +293,8 @@ impl StorageEngine {
             fsync_policy,
             last_sync: Mutex::new(Instant::now()),
             metrics: Arc::new(Metrics::new()),
+            auto_compact_threshold: Mutex::new(None),
+            write_counter: Mutex::new(0),
         })
     }
 
@@ -246,10 +328,32 @@ impl StorageEngine {
 
     /// Read a value from disk given an index entry.
     async fn read_value_at(&self, entry: &IndexEntry, key: &str) -> Result<Option<Value>, FerrumError> {
-        let data = self.fs.read_at(&self.path, entry.offset, entry.size as usize)
+        // Read CRC32 + data in a single operation for efficiency
+        // CRC32 is stored just before the data at entry.offset - CRC32_SIZE
+        let crc_offset = entry.offset - CRC32_SIZE as u64;
+        let total_size = CRC32_SIZE + entry.size as usize;
+        let raw = self.fs.read_at(&self.path, crc_offset, total_size)
             .await.map_err(FerrumError::Io)?;
+        
+        // Split into CRC32 and data
+        let stored_crc = u32::from_le_bytes(raw[..CRC32_SIZE].try_into().map_err(|_| {
+            FerrumError::Corruption(format!("Invalid CRC32 for key '{}'", key))
+        })?);
+        let data = &raw[CRC32_SIZE..];
+        
+        // Verify CRC32
+        let mut hasher = Hasher::new();
+        hasher.update(data);
+        let calculated_crc = hasher.finalize();
+        
+        if stored_crc != calculated_crc {
+            return Err(FerrumError::Corruption(format!(
+                "CRC32 mismatch for key '{}' (stored: {:08x}, calculated: {:08x})",
+                key, stored_crc, calculated_crc
+            )));
+        }
 
-        let op: LogOp = bincode::deserialize(&data)
+        let op: LogOp = bincode::deserialize(data)
             .map_err(|e| FerrumError::Corruption(format!("Failed to read value for key '{}': {}", key, e)))?;
 
         match op {
@@ -308,11 +412,13 @@ impl StorageEngine {
     }
 
     /// Store a JSON value with no expiration.
+    #[must_use = "previous value was ignored"]
     pub async fn set(&self, key: String, value: Value) -> Result<Option<Value>, FerrumError> {
         self.set_ex(key, value, None).await
     }
 
     /// Store a JSON value with an optional Time-To-Live (TTL).
+    #[must_use = "previous value was ignored"]
     pub async fn set_ex(&self, key: String, value: Value, ttl: Option<Duration>) -> Result<Option<Value>, FerrumError> {
         self.metrics.record_set();
         let expiry = ttl.map(|t| SystemTime::now() + t);
@@ -347,11 +453,15 @@ impl StorageEngine {
         // Update secondary indexes
         self.update_secondary_indexes(&key, old_val.as_ref(), Some(&value)).await;
 
+        // Check for auto-compaction
+        self.maybe_auto_compact().await;
+
         Ok(old_val)
     }
 
     /// Remove a key-value pair from the database.
     /// Returns the deleted value if it existed.
+    #[must_use = "deleted value was ignored"]
     pub async fn delete(&self, key: &str) -> Result<Option<Value>, FerrumError> {
         self.metrics.record_delete();
 
@@ -498,10 +608,143 @@ impl StorageEngine {
         index.keys().cloned().collect()
     }
 
+    /// Returns all keys that start with the given prefix.
+    pub async fn keys_with_prefix(&self, prefix: &str) -> Vec<String> {
+        let index = self.index.read().await;
+        index.keys()
+            .filter(|k| k.starts_with(prefix))
+            .cloned()
+            .collect()
+    }
+
     /// Returns the total number of entries in the database.
     pub async fn len(&self) -> usize {
         let index = self.index.read().await;
         index.len()
+    }
+
+    /// Export all key-value pairs as a JSON-serializable vector.
+    /// Useful for backup or data migration.
+    pub async fn export_json(&self) -> Result<Vec<(String, Value)>, FerrumError> {
+        let entries: Vec<(String, IndexEntry)> = {
+            let index = self.index.read().await;
+            index.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+        };
+        
+        let mut result = Vec::with_capacity(entries.len());
+        for (key, entry) in entries {
+            if let Some(val) = self.read_value_at(&entry, &key).await? {
+                result.push((key, val));
+            }
+        }
+        Ok(result)
+    }
+
+    /// Import key-value pairs from a JSON-serializable vector.
+    /// Useful for restore or data migration.
+    /// Returns the number of entries imported.
+    pub async fn import_json(&self, entries: Vec<(String, Value)>) -> Result<usize, FerrumError> {
+        let mut count = 0;
+        for (key, value) in entries {
+            self.set(key, value).await?;
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    /// Check if a key exists in the database without reading its value.
+    /// Returns true if the key exists and has not expired.
+    pub async fn exists(&self, key: &str) -> bool {
+        let index = self.index.read().await;
+        match index.get(key) {
+            Some(entry) => {
+                // Check if key has expired
+                if let Some(expiry) = entry.expiry {
+                    SystemTime::now() <= expiry
+                } else {
+                    true
+                }
+            }
+            None => false,
+        }
+    }
+
+    /// Statistics about the database.
+    pub async fn stats(&self) -> DbStats {
+        let index = self.index.read().await;
+        let now = SystemTime::now();
+        
+        let expired = index.values()
+            .filter(|e| e.expiry.map_or(false, |exp| now > exp))
+            .count();
+        
+        // Estimate index memory: ~100 bytes per entry (key string + IndexEntry)
+        let index_memory = index.len() * 100;
+        
+        // Get disk size if possible
+        let disk_size = std::fs::metadata(&self.path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        
+        DbStats {
+            key_count: index.len(),
+            disk_size_bytes: disk_size,
+            index_memory_estimate: index_memory,
+            expired_keys: expired,
+        }
+    }
+
+    /// Set auto-compaction threshold.
+    /// When the ratio of expired/deleted keys exceeds this value,
+    /// compaction will be triggered automatically.
+    pub async fn set_auto_compact_threshold(&self, threshold: f64) {
+        let mut t = self.auto_compact_threshold.lock().await;
+        *t = Some(threshold);
+    }
+
+    /// Check if auto-compaction should be triggered and perform it if needed.
+    async fn maybe_auto_compact(&self) {
+        // Use try_lock to avoid blocking on every write
+        let threshold = {
+            match self.auto_compact_threshold.try_lock() {
+                Ok(t) => match *t {
+                    Some(t) => t,
+                    None => return,
+                },
+                Err(_) => return, // Lock contended, skip this check
+            }
+        };
+
+        // Increment write counter - also use try_lock
+        let should_check = {
+            match self.write_counter.try_lock() {
+                Ok(mut counter) => {
+                    *counter += 1;
+                    // Check every 100 writes to avoid overhead
+                    *counter % 100 == 0
+                }
+                Err(_) => false, // Lock contended, skip this check
+            }
+        };
+
+        if !should_check {
+            return;
+        }
+
+        // Check dead key ratio
+        let stats = self.stats().await;
+        if stats.key_count == 0 {
+            return;
+        }
+
+        let dead_ratio = stats.expired_keys as f64 / stats.key_count as f64;
+        if dead_ratio >= threshold {
+            info!("Auto-compaction triggered: {:.1}% dead keys (threshold: {:.1}%)",
+                dead_ratio * 100.0, threshold * 100.0);
+            if let Err(e) = self.compact(&self.path.clone()).await {
+                warn!("Auto-compaction failed: {}", e);
+            }
+        }
     }
 
     /// Returns a reference to the metrics tracker.
@@ -509,21 +752,31 @@ impl StorageEngine {
         &self.metrics
     }
 
-    /// Appends raw serialized data to the log with a length prefix.
+    /// Appends raw serialized data to the log with a length prefix and CRC32 checksum.
     /// Returns the byte offset where the data (not the length prefix) was written.
+    /// 
+    /// Log format: [len: u64][crc32: u32][data: (len-4) bytes]
     async fn append_raw_to_log(&self, encoded: &[u8]) -> Result<u64, FerrumError> {
-        let size = encoded.len() as u64;
+        // Calculate CRC32 checksum over the encoded data
+        let mut hasher = Hasher::new();
+        hasher.update(encoded);
+        let crc = hasher.finalize();
+        
+        // Size includes CRC32 + data
+        let size = (CRC32_SIZE + encoded.len()) as u64;
         let size_bytes = size.to_le_bytes();
+        let crc_bytes = crc.to_le_bytes();
 
-        // Combine size prefix and data into a single write for atomicity
-        let mut combined = Vec::with_capacity(8 + encoded.len());
+        // Combine size prefix, CRC32, and data into a single write for atomicity
+        let mut combined = Vec::with_capacity(LEN_PREFIX_SIZE + CRC32_SIZE + encoded.len());
         combined.extend_from_slice(&size_bytes);
+        combined.extend_from_slice(&crc_bytes);
         combined.extend_from_slice(encoded);
 
         let mut file = self.log_file.write().await;
         let mut offset = self.write_offset.lock().await;
 
-        let data_offset = *offset + 8; // data starts after the 8-byte length prefix
+        let data_offset = *offset + (LEN_PREFIX_SIZE as u64) + (CRC32_SIZE as u64); // data starts after length prefix and CRC32
 
         file.write_all(&combined).await.map_err(FerrumError::Io)?;
         *offset += combined.len() as u64;

@@ -1,6 +1,7 @@
 /// Task Manager — A small FerrumDB example in Rust.
 ///
-/// Demonstrates: CRUD, secondary indexes, transactions, and TTL.
+/// Demonstrates: CRUD, secondary indexes, transactions, TTL,
+/// and new v0.2.0 features: exists, stats, prefix scanning, backup/restore.
 ///
 /// Run: cargo run
 
@@ -41,6 +42,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     })).await?;
 
     println!("Added {} tasks\n", db.len().await);
+
+    // ── Check if key exists (O(1), no disk read) ──────────────
+    println!("task:1 exists: {}", db.exists("task:1").await);
+    println!("task:99 exists: {}\n", db.exists("task:99").await);
 
     // ── Read a task ────────────────────────────────────────────
     if let Some(task) = db.get("task:2").await {
@@ -93,7 +98,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Deleted task:3");
     println!("Final count: {} tasks", db.len().await);
 
-    // ── List all keys ──────────────────────────────────────────
+    // ── Prefix scanning ────────────────────────────────────────
+    let task_keys = db.keys_with_prefix("task:").await;
+    println!("Task keys: {:?}", task_keys);
+
+    // ── Database statistics ────────────────────────────────────
+    let stats = db.stats().await;
+    println!("\nDatabase stats:");
+    println!("  Key count: {}", stats.key_count);
+    println!("  Disk size: {} bytes", stats.disk_size_bytes);
+    println!("  Index memory: ~{} bytes", stats.index_memory_estimate);
+    println!("  Expired keys: {}", stats.expired_keys);
+
+    // ── Backup/Restore ─────────────────────────────────────────
+    let backup = db.export_json().await?;
+    println!("\nExported {} entries for backup", backup.len());
+
+    // List all keys
     let mut keys = db.keys().await;
     keys.sort();
     println!("All keys: {:?}", keys);

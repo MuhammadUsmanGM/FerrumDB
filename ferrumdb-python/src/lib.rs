@@ -44,9 +44,13 @@ fn value_to_py(py: Python<'_>, val: Value) -> PyObject {
             let list: Vec<PyObject> = arr.into_iter().map(|v| value_to_py(py, v)).collect();
             list.to_object(py)
         }
-        Value::Object(_) => {
-            // Serialize objects as JSON strings by default; use json.loads in Python
-            val.to_string().to_object(py)
+        Value::Object(map) => {
+            // Convert to native Python dict
+            let dict = pyo3::types::PyDict::new(py);
+            for (k, v) in map {
+                dict.set_item(&k, value_to_py(py, v)).unwrap();
+            }
+            dict.into()
         }
     }
 }
@@ -215,6 +219,41 @@ impl PyFerrumDB {
         Ok(self.rt.block_on(self.engine.get_by_index(field, &json_val)))
     }
 
+    /// Check if a key exists without reading its value.
+    ///
+    /// ```python
+    /// if db.exists("user:1"):
+    ///     print("User exists!")
+    /// ```
+    pub fn exists(&self, key: &str) -> bool {
+        self.rt.block_on(self.engine.exists(key))
+    }
+
+    /// Get database statistics.
+    ///
+    /// ```python
+    /// stats = db.stats()
+    /// print(f"Keys: {stats['key_count']}, Disk: {stats['disk_size_bytes']} bytes")
+    /// ```
+    pub fn stats(&self, py: Python<'_>) -> PyResult<PyObject> {
+        let py_stats = self.rt.block_on(self.engine.stats());
+        let dict = pyo3::types::PyDict::new(py);
+        dict.set_item("key_count", py_stats.key_count)?;
+        dict.set_item("disk_size_bytes", py_stats.disk_size_bytes)?;
+        dict.set_item("index_memory_estimate", py_stats.index_memory_estimate)?;
+        dict.set_item("expired_keys", py_stats.expired_keys)?;
+        Ok(dict.into())
+    }
+
+    /// Get all keys that start with a prefix.
+    ///
+    /// ```python
+    /// user_keys = db.keys_with_prefix("user:")
+    /// ```
+    pub fn keys_with_prefix(&self, prefix: &str) -> Vec<String> {
+        self.rt.block_on(self.engine.keys_with_prefix(prefix))
+    }
+
     pub fn __repr__(&self) -> String {
         let count = self.rt.block_on(self.engine.len());
         format!("<FerrumDB entries={}>", count)
@@ -305,7 +344,7 @@ impl PyTransaction {
 fn ferrumdb(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyFerrumDB>()?;
     m.add_class::<PyTransaction>()?;
-    m.add("__version__", "0.1.3")?;
+    m.add("__version__", "0.2.1")?;
     m.add("__author__", "FerrumDB Team")?;
     Ok(())
 }

@@ -46,12 +46,24 @@ db.set("user:2", {"name": "bob", "role": "user", "score": 45})
 # TTL — auto-expires after 60 seconds
 db.set_ex("session:abc", {"token": "xyz"}, 60)
 
-# Read back
+# Read back (returns native Python dict!)
 user = db.get("user:1")
-print(user)  # {"name": "alice", "role": "admin", "score": 99}
+print(user)  # {'name': 'alice', 'role': 'admin', 'score': 99}
 
 print(db.count())  # 2
-print(db.keys())   # ["user:1", "user:2"]
+print(db.keys())   # ['user:1', 'user:2']
+
+# Key existence check (O(1), no disk read)
+if db.exists("user:1"):
+    print("User exists!")
+
+# Prefix scanning
+user_keys = db.keys_with_prefix("user:")
+print(user_keys)  # ['user:1', 'user:2']
+
+# Database statistics
+stats = db.stats()
+print(f"Keys: {stats['key_count']}, Disk: {stats['disk_size_bytes']} bytes")
 
 # Delete
 db.delete("user:2")
@@ -112,13 +124,18 @@ Browse keys, inspect values, set/delete entries, and view real-time metrics — 
 | `FerrumDB.open(path, encryption_key=None)` | Open/create database. Optional AES-256 encryption. |
 | `db.set(key, value)` | Store any JSON-serializable value |
 | `db.set_ex(key, value, ttl_seconds)` | Store with TTL (auto-expires) |
-| `db.get(key)` | Retrieve value (returns `None` if not found) |
-| `db.delete(key)` | Delete a key (returns `True` if existed) |
+| `db.get(key)` | Retrieve value (returns native Python dict/None) |
+| `db.delete(key)` | Delete a key (returns True if existed) |
 | `db.keys()` | List all keys |
+| `db.keys_with_prefix(prefix)` | List keys starting with prefix |
 | `db.count()` | Total number of entries |
+| `db.exists(key)` | Check if key exists (O(1), no disk read) |
+| `db.stats()` | Get database statistics (dict with key_count, disk_size_bytes, etc.) |
 | `db.create_index(field)` | Build secondary index on JSON field |
 | `db.find(field, value)` | Query by indexed field (value as JSON string) |
 | `db.commit(tx)` | Commit an atomic transaction |
+| `db.export_json()` | Export all key-value pairs as list of tuples |
+| `db.import_json(entries)` | Import key-value pairs from list of tuples |
 | `db.start_studio(port=7474)` | Launch Ferrum Studio dashboard |
 
 ### Transaction
@@ -136,6 +153,14 @@ Browse keys, inspect values, set/delete entries, and view real-time metrics — 
 - **Single-writer only** — One process per database file
 - **No range queries** — Only exact value matches on indexed fields
 - **No nested field indexes** — Only top-level JSON fields supported
+
+## What's New in v0.2.0
+
+- **Native Python dicts** — `get()` now returns Python dicts instead of JSON strings
+- **CRC32 checksums** — Early corruption detection with clear error messages
+- **Encrypted file caching** — O(1) reads after first access (was O(n) on every read)
+- **New API methods**: `exists()`, `stats()`, `keys_with_prefix()`, `export_json()`, `import_json()`
+- **Auto-compaction** — Automatic dead data cleanup when threshold is exceeded
 
 See [GitHub](https://github.com/MuhammadUsmanGM/FerrumDB) for full documentation.
 

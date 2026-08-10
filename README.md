@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/Node.js-339933?style=for-the-badge&logo=nodedotjs&logoColor=white" />
   <img src="https://img.shields.io/badge/License-MIT-green.svg?style=for-the-badge" />
   <img src="https://img.shields.io/badge/AES--256-Encrypted-red?style=for-the-badge" />
-  <img src="https://img.shields.io/badge/version-0.1.3-blue?style=for-the-badge" />
+  <img src="https://img.shields.io/badge/version-0.2.1-blue?style=for-the-badge" />
 </p>
 
 <p align="center">
@@ -36,8 +36,12 @@ It ships Python bindings via PyO3 (`pip install ferrumdb`) and Node.js bindings 
 | ⏱️ **Configurable fsync policy** | `Always` / `Periodic(ms)` / `Never` — tune durability vs. throughput |
 | 🖥️ **Ferrum Studio** | Built-in web dashboard (Axum) at `localhost:7474` |
 | 🐍 **Python bindings** | `pip install ferrumdb` — no Rust toolchain required |
+| 🟢 **Node.js bindings** | `npm install ferrumdb` — NAPI-RS powered |
 | 🛡️ **Crash resilience** | Log compaction via atomic `rename()`; incomplete records are skipped |
+| 🔒 **CRC32 checksums** | Early corruption detection with clear error messages |
 | 📊 **Observability** | Lock-free atomic metrics: ops/sec, uptime, GET/SET/DELETE counts |
+| 🔄 **Auto-compaction** | Automatic dead data cleanup when threshold is exceeded |
+| 💾 **Backup/Restore** | `export_json()` / `import_json()` for data migration |
 
 ---
 
@@ -174,7 +178,7 @@ Or manually add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-ferrumdb = "0.1.1"
+ferrumdb = "0.2.1"
 tokio = { version = "1", features = ["full"] }
 serde_json = "1"
 ```
@@ -191,9 +195,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Store documents
     db.set("user:1".into(), json!({"name": "alice", "role": "admin"})).await?;
 
+    // Check if key exists (O(1), no disk read)
+    if db.exists("user:1").await {
+        println!("User exists!");
+    }
+
     // Secondary index query
     db.create_index("role").await?;
     let admins = db.find("role", &json!("admin")).await;
+
+    // Prefix scanning
+    let user_keys = db.keys_with_prefix("user:").await;
+    println!("User keys: {:?}", user_keys);
+
+    // Database statistics
+    let stats = db.stats().await;
+    println!("Keys: {}, Disk: {} bytes", stats.key_count, stats.disk_size_bytes);
 
     // Atomic transaction
     let tx = Transaction::new()

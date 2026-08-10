@@ -1,4 +1,6 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::RwLock;
 use async_trait::async_trait;
 use tokio::fs::{self, File, OpenOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, AsyncSeekExt, Result as IoResult, Error as IoError, ErrorKind};
@@ -126,15 +128,103 @@ impl AsyncFile for DiskFile {
     }
 }
 
+/// Cache for decrypted file contents to avoid re-decrypting on every read.
+pub(crate) struct DecryptedCache {
+    /// The decrypted byte stream.
+    data: Vec<u8>,
+    /// File size at time of cache population.
+    file_size: u64,
+}
+
 /// Encrypted implementation using AES-256-GCM.
 pub struct EncryptedFileSystem {
     inner: Box<dyn AsyncFileSystem>,
     key: [u8; 32],
+    /// Cache of decrypted file contents, keyed by file path.
+    /// Uses RwLock for concurrent read access with exclusive write invalidation.
+    cache: Arc<RwLock<std::collections::HashMap<PathBuf, DecryptedCache>>>,
 }
 
 impl EncryptedFileSystem {
     pub fn new(inner: Box<dyn AsyncFileSystem>, key: [u8; 32]) -> Self {
-        Self { inner, key }
+        Self {
+            inner,
+            key,
+            cache: Arc::new(RwLock::new(std::collections::HashMap::new())),
+        }
+    }
+
+    /// Decrypt the entire file and return the plaintext.
+    /// This is used for cache population and recovery.
+    async fn decrypt_file(&self, path: &Path) -> IoResult<Vec<u8>> {
+        let mut reader = self.inner.open_read(path).await?;
+        let mut raw_data = Vec::new();
+        reader.read_to_end(&mut raw_data).await?;
+        
+        let cipher = Aes256Gcm::new_from_slice(&self.key)
+            .map_err(|e| IoError::new(ErrorKind::Other, e.to_string()))?;
+
+        let mut decrypted = Vec::new();
+        let mut cursor = 0;
+        while cursor < raw_data.len() {
+            // Read nonce (12 bytes)
+            if cursor + 12 > raw_data.len() { break; }
+            let nonce_bytes: [u8; 12] = raw_data[cursor..cursor+12].try_into()
+                .map_err(|_| IoError::new(ErrorKind::InvalidData, "Invalid nonce length"))?;
+            let nonce = Nonce::from_slice(&nonce_bytes);
+            cursor += 12;
+
+            // Read ciphertext length (8 bytes)
+            if cursor + 8 > raw_data.len() { break; }
+            let len_bytes: [u8; 8] = raw_data[cursor..cursor+8].try_into()
+                .map_err(|_| IoError::new(ErrorKind::InvalidData, "Invalid length prefix"))?;
+            let len = u64::from_le_bytes(len_bytes) as usize;
+            cursor += 8;
+
+            if cursor + len > raw_data.len() { break; }
+            let ciphertext = &raw_data[cursor..cursor+len];
+            let plaintext = cipher.decrypt(nonce, ciphertext)
+                .map_err(|e| IoError::new(ErrorKind::Other, format!("Decryption failed: {}", e)))?;
+            
+            decrypted.extend_from_slice(&plaintext);
+            cursor += len;
+        }
+
+        Ok(decrypted)
+    }
+
+    /// Get or populate the decrypted cache for a file.
+    async fn get_or_populate_cache(&self, path: &Path) -> IoResult<Vec<u8>> {
+        let path_buf = path.to_path_buf();
+        let file_size = self.inner.open_read(path).await?.metadata_len().await?;
+        
+        // Try to read from cache first
+        {
+            let cache = self.cache.read().await;
+            if let Some(entry) = cache.get(&path_buf) {
+                if entry.file_size == file_size {
+                    return Ok(entry.data.clone());
+                }
+            }
+        }
+        
+        // Cache miss or stale - decrypt and populate cache
+        let decrypted = self.decrypt_file(path).await?;
+        {
+            let mut cache = self.cache.write().await;
+            cache.insert(path_buf, DecryptedCache {
+                data: decrypted.clone(),
+                file_size,
+            });
+        }
+        
+        Ok(decrypted)
+    }
+
+    /// Invalidate the cache for a file (called after writes).
+    async fn invalidate_cache(&self, path: &Path) {
+        let mut cache = self.cache.write().await;
+        cache.remove(path);
     }
 }
 
@@ -142,26 +232,22 @@ impl EncryptedFileSystem {
 impl AsyncFileSystem for EncryptedFileSystem {
     async fn open_append(&self, path: &Path) -> IoResult<Box<dyn AsyncFile>> {
         let file = self.inner.open_append(path).await?;
-        Ok(Box::new(EncryptedFile::new(file, self.key)))
+        Ok(Box::new(EncryptedFile::with_cache(file, self.key, self.cache.clone(), path.to_path_buf())))
     }
 
     async fn open_read(&self, path: &Path) -> IoResult<Box<dyn AsyncFile>> {
         let file = self.inner.open_read(path).await?;
-        Ok(Box::new(EncryptedFile::new(file, self.key)))
+        Ok(Box::new(EncryptedFile::with_cache(file, self.key, self.cache.clone(), path.to_path_buf())))
     }
 
     async fn open_write(&self, path: &Path) -> IoResult<Box<dyn AsyncFile>> {
         let file = self.inner.open_write(path).await?;
-        Ok(Box::new(EncryptedFile::new(file, self.key)))
+        Ok(Box::new(EncryptedFile::with_cache(file, self.key, self.cache.clone(), path.to_path_buf())))
     }
 
     async fn read_at(&self, path: &Path, offset: u64, len: usize) -> IoResult<Vec<u8>> {
-        // For encrypted FS, offsets stored in the index are positions within the
-        // decrypted byte stream (since recovery decrypts everything via read_to_end).
-        // We decrypt the entire file and return the requested slice.
-        let mut reader = self.open_read(path).await?;
-        let mut decrypted = Vec::new();
-        reader.read_to_end(&mut decrypted).await?;
+        // Use cached decrypted data for O(1) reads after first access.
+        let decrypted = self.get_or_populate_cache(path).await?;
 
         let start = offset as usize;
         let end = start + len;
@@ -176,6 +262,9 @@ impl AsyncFileSystem for EncryptedFileSystem {
     }
 
     async fn rename(&self, from: &Path, to: &Path) -> IoResult<()> {
+        // Invalidate caches for both source and destination
+        self.invalidate_cache(from).await;
+        self.invalidate_cache(to).await;
         self.inner.rename(from, to).await
     }
 
@@ -184,6 +273,7 @@ impl AsyncFileSystem for EncryptedFileSystem {
     }
 
     async fn remove_file(&self, path: &Path) -> IoResult<()> {
+        self.invalidate_cache(path).await;
         self.inner.remove_file(path).await
     }
 }
@@ -191,11 +281,23 @@ impl AsyncFileSystem for EncryptedFileSystem {
 pub struct EncryptedFile {
     inner: Box<dyn AsyncFile>,
     key: [u8; 32],
+    /// Optional cache reference for invalidation on writes.
+    cache: Option<Arc<RwLock<std::collections::HashMap<PathBuf, DecryptedCache>>>>,
+    path: Option<PathBuf>,
 }
 
 impl EncryptedFile {
     pub fn new(inner: Box<dyn AsyncFile>, key: [u8; 32]) -> Self {
-        Self { inner, key }
+        Self { inner, key, cache: None, path: None }
+    }
+
+    pub(crate) fn with_cache(
+        inner: Box<dyn AsyncFile>,
+        key: [u8; 32],
+        cache: Arc<RwLock<std::collections::HashMap<PathBuf, DecryptedCache>>>,
+        path: PathBuf,
+    ) -> Self {
+        Self { inner, key, cache: Some(cache), path: Some(path) }
     }
 }
 
@@ -217,7 +319,15 @@ impl AsyncFile for EncryptedFile {
         let len = ciphertext.len() as u64;
         self.inner.write_all(&nonce_bytes).await?;
         self.inner.write_all(&len.to_le_bytes()).await?;
-        self.inner.write_all(&ciphertext).await
+        self.inner.write_all(&ciphertext).await?;
+        
+        // Invalidate cache after write to prevent stale reads
+        if let (Some(cache), Some(path)) = (&self.cache, &self.path) {
+            let mut cache = cache.write().await;
+            cache.remove(path);
+        }
+        
+        Ok(())
     }
 
     async fn read_to_end(&mut self, buf: &mut Vec<u8>) -> IoResult<()> {
@@ -231,13 +341,15 @@ impl AsyncFile for EncryptedFile {
         while cursor < raw_data.len() {
             // Read nonce (12 bytes)
             if cursor + 12 > raw_data.len() { break; }
-            let nonce_bytes: [u8; 12] = raw_data[cursor..cursor+12].try_into().unwrap();
+            let nonce_bytes: [u8; 12] = raw_data[cursor..cursor+12].try_into()
+                .map_err(|_| IoError::new(ErrorKind::InvalidData, "Invalid nonce length"))?;
             let nonce = Nonce::from_slice(&nonce_bytes);
             cursor += 12;
 
             // Read ciphertext length (8 bytes)
             if cursor + 8 > raw_data.len() { break; }
-            let len_bytes: [u8; 8] = raw_data[cursor..cursor+8].try_into().unwrap();
+            let len_bytes: [u8; 8] = raw_data[cursor..cursor+8].try_into()
+                .map_err(|_| IoError::new(ErrorKind::InvalidData, "Invalid length prefix"))?;
             let len = u64::from_le_bytes(len_bytes) as usize;
             cursor += 8;
 

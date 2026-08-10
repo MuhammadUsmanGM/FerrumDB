@@ -1,7 +1,8 @@
 /**
  * Note Taker — A small FerrumDB example in Node.js.
  *
- * Demonstrates: CRUD, secondary indexes, transactions, and key listing.
+ * Demonstrates: CRUD, secondary indexes, transactions, and new v0.2.0 features:
+ * exists, stats, prefix scanning, backup/restore.
  *
  * Setup: cd ../../ferrumdb-node && npm install && npm run build
  * Run:   node main.mjs
@@ -23,6 +24,10 @@ db.set("note:3", { title: "Bug report", content: "Login fails on Safari", tag: "
 db.set("note:4", { title: "Book recommendation", content: "Read Designing Data-Intensive Applications", tag: "personal" });
 
 console.log(`Added ${db.count()} notes\n`);
+
+// ── Check if key exists (O(1), no disk read) ────────────────
+console.log(`note:1 exists: ${db.exists("note:1")}`);
+console.log(`note:99 exists: ${db.exists("note:99")}\n`);
 
 // ── Read a note ────────────────────────────────────────────────
 const note = db.get("note:1");
@@ -53,7 +58,23 @@ console.log(`Deleted grocery list: ${deleted}`);
 console.log("Note 2 after delete:", db.get("note:2"));
 console.log(`Final count: ${db.count()}\n`);
 
-// ── List all keys ──────────────────────────────────────────────
+// ── Prefix scanning ─────────────────────────────────────────────
+const noteKeys = db.keysWithPrefix("note:");
+console.log("Note keys:", noteKeys);
+
+// ── Database statistics ─────────────────────────────────────────
+const stats = db.stats();
+console.log("\nDatabase stats:");
+console.log(`  Key count: ${stats.key_count}`);
+console.log(`  Disk size: ${stats.disk_size_bytes} bytes`);
+console.log(`  Index memory: ~${stats.index_memory_estimate} bytes`);
+console.log(`  Expired keys: ${stats.expired_keys}`);
+
+// ── Backup/Restore ──────────────────────────────────────────────
+const backup = db.exportJson();
+console.log(`\nExported ${backup.length} entries for backup`);
+
+// List all keys
 const keys = db.keys().sort();
 console.log("All keys:", keys);
 

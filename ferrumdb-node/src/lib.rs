@@ -204,6 +204,80 @@ impl FerrumDB {
         Ok(self.rt.block_on(self.engine.get_by_index(&field, &json_val)))
     }
 
+    /// Check if a key exists without reading its value.
+    ///
+    /// ```js
+    /// if (db.exists("user:1")) {
+    ///     console.log("User exists!");
+    /// }
+    /// ```
+    #[napi]
+    pub fn exists(&self, key: String) -> bool {
+        self.rt.block_on(self.engine.exists(&key))
+    }
+
+    /// Get all keys that start with a prefix.
+    ///
+    /// ```js
+    /// const userKeys = db.keysWithPrefix("user:");
+    /// ```
+    #[napi(js_name = "keysWithPrefix")]
+    pub fn keys_with_prefix(&self, prefix: String) -> Vec<String> {
+        self.rt.block_on(self.engine.keys_with_prefix(&prefix))
+    }
+
+    /// Get database statistics.
+    ///
+    /// ```js
+    /// const stats = db.stats();
+    /// console.log(`Keys: ${stats.keyCount}, Disk: ${stats.diskSizeBytes} bytes`);
+    /// ```
+    #[napi]
+    pub fn stats(&self) -> Result<serde_json::Value> {
+        let py_stats = self.rt.block_on(self.engine.stats());
+        Ok(serde_json::json!({
+            "key_count": py_stats.key_count,
+            "disk_size_bytes": py_stats.disk_size_bytes,
+            "index_memory_estimate": py_stats.index_memory_estimate,
+            "expired_keys": py_stats.expired_keys,
+        }))
+    }
+
+    /// Export all key-value pairs as a JSON array.
+    ///
+    /// ```js
+    /// const backup = db.exportJson();
+    /// ```
+    #[napi(js_name = "exportJson")]
+    pub fn export_json(&self) -> Result<serde_json::Value> {
+        let entries = self.rt.block_on(self.engine.export_json())
+            .map_err(|e| Error::from_reason(e.to_string()))?;
+        Ok(serde_json::json!(entries))
+    }
+
+    /// Import key-value pairs from a JSON array.
+    ///
+    /// ```js
+    /// const count = db.importJson(backup);
+    /// ```
+    #[napi(js_name = "importJson")]
+    pub fn import_json(&self, entries: serde_json::Value) -> Result<u32> {
+        let entries_vec: Vec<(String, Value)> = entries.as_array()
+            .ok_or_else(|| Error::from_reason("Expected JSON array"))?
+            .iter()
+            .filter_map(|item| {
+                let arr = item.as_array()?;
+                if arr.len() != 2 { return None; }
+                let key = arr[0].as_str()?.to_string();
+                let value = arr[1].clone();
+                Some((key, value))
+            })
+            .collect();
+        let count = self.rt.block_on(self.engine.import_json(entries_vec))
+            .map_err(|e| Error::from_reason(e.to_string()))?;
+        Ok(count as u32)
+    }
+
     /// Commit a transaction atomically.
     ///
     /// ```js

@@ -2,7 +2,7 @@
   "_author": "MuhammadUsmanGM",
   "_sig": "MUGM-a3f7-9c2b",
   "name": "ferrumdb",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "A premium, high-performance embedded key-value database with TTL, encryption, and secondary indexes.",
   "main": "index.js",
   "types": "index.d.ts",
@@ -39,8 +39,8 @@
     "@napi-rs/cli": "^2"
   },
   "optionalDependencies": {
-    "ferrumdb-linux-x64-gnu": "0.1.6",
-    "ferrumdb-win32-x64-msvc": "0.1.6"
+    "ferrumdb-linux-x64-gnu": "0.2.1",
+    "ferrumdb-win32-x64-msvc": "0.2.1"
   },
   "files": [
     "index.js",

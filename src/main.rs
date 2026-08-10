@@ -88,25 +88,8 @@ fn parse_fsync_policy(args: &[String]) -> Result<FsyncPolicy, String> {
 
     for arg in args {
         if let Some(value) = arg.strip_prefix("--fsync=") {
-            let value = value.trim().to_lowercase();
-            match value.as_str() {
-                "always" => policy = FsyncPolicy::Always,
-                "never" => policy = FsyncPolicy::Never,
-                "periodic" => {
-                    policy = FsyncPolicy::Periodic(Duration::from_millis(DEFAULT_FSYNC_MS))
-                }
-                _ => {
-                    if let Some(ms) = value.strip_prefix("periodic:") {
-                        let ms: u64 = ms.parse().map_err(|_| "invalid periodic ms")?;
-                        if ms == 0 {
-                            return Err("periodic ms must be > 0".to_string());
-                        }
-                        policy = FsyncPolicy::Periodic(Duration::from_millis(ms));
-                    } else {
-                        return Err("fsync must be always|never|periodic[:ms]".to_string());
-                    }
-                }
-            }
+            policy = FsyncPolicy::parse(value)
+                .map_err(|e| e.to_string())?;
         }
     }
 

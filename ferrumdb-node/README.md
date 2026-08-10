@@ -62,6 +62,23 @@ db.commit(tx);
 // 6. Utility
 console.log("Total entries:", db.count());
 console.log("All keys:", db.keys());
+
+// 7. Key existence check (O(1), no disk read)
+if (db.exists("user:1")) {
+    console.log("User exists!");
+}
+
+// 8. Prefix scanning
+const userKeys = db.keysWithPrefix("user:");
+console.log("User keys:", userKeys);
+
+// 9. Database statistics
+const stats = db.stats();
+console.log(`Keys: ${stats.key_count}, Disk: ${stats.disk_size_bytes} bytes`);
+
+// 10. Backup/Restore
+const backup = db.exportJson();
+db.importJson(backup);
 ```
 
 ---
@@ -105,10 +122,15 @@ Browse keys, inspect values, set/delete entries, and view real-time metrics — 
 | `setEx(key, value, ttlSeconds)` | Stores a value with TTL (auto-expires). |
 | `delete(key)` | Deletes a key. Returns `true` if existed. |
 | `keys()` | Returns all keys. |
+| `keysWithPrefix(prefix)` | Returns keys starting with prefix. |
 | `count()` | Total entries. |
+| `exists(key)` | Check if key exists (O(1), no disk read). |
+| `stats()` | Get database statistics (key_count, disk_size_bytes, etc.). |
 | `createIndex(field)` | Creates a secondary index on a JSON field. |
 | `find(field, value)` | Queries keys by indexed field value. |
 | `commit(tx)` | Commits an atomic transaction. |
+| `exportJson()` | Export all key-value pairs as JSON array. |
+| `importJson(entries)` | Import key-value pairs from JSON array. |
 | `startStudio(port?)` | Launches Ferrum Studio dashboard. Default port: `7474`. |
 
 ### Transaction
@@ -121,6 +143,13 @@ Browse keys, inspect values, set/delete entries, and view real-time metrics — 
 | `delete(key)` | Stages a DELETE operation. |
 
 ---
+
+## What's New in v0.2.0
+
+- **CRC32 checksums** — Early corruption detection with clear error messages
+- **Encrypted file caching** — O(1) reads after first access (was O(n) on every read)
+- **New API methods**: `exists()`, `stats()`, `keysWithPrefix()`, `exportJson()`, `importJson()`
+- **Auto-compaction** — Automatic dead data cleanup when threshold is exceeded
 
 ## License
 

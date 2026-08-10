@@ -1,7 +1,8 @@
 """
 Contact Book — A small FerrumDB example in Python.
 
-Demonstrates: CRUD, secondary indexes, transactions, and key listing.
+Demonstrates: CRUD, secondary indexes, transactions, and new v0.2.0 features:
+exists, stats, prefix scanning, native dicts, backup/restore.
 
 Install: pip install ferrumdb
 Run:     python main.py
@@ -22,9 +23,15 @@ db.set("contact:4", '{"name": "Diana", "email": "diana@example.com", "role": "ma
 
 print(f"Added {db.count()} contacts\n")
 
+# ── Check if key exists (O(1), no disk read) ──────────────
+print(f"contact:1 exists: {db.exists('contact:1')}")
+print(f"contact:99 exists: {db.exists('contact:99')}\n")
+
 # ── Read a contact ────────────────────────────────────────────
+# Note: get() now returns native Python dict!
 val = db.get("contact:1")
-print(f"Contact 1: {val}\n")
+print(f"Contact 1: {val}")
+print(f"Type: {type(val)}\n")
 
 # ── Secondary indexes: query by role ──────────────────────────
 db.create_index("role")
@@ -54,7 +61,23 @@ print(f"Deleted Bob: {deleted}")
 print(f"Bob after delete: {db.get('contact:2')}")
 print(f"Final count: {db.count()}\n")
 
-# ── List all keys ─────────────────────────────────────────────
+# ── Prefix scanning ────────────────────────────────────────────
+contact_keys = db.keys_with_prefix("contact:")
+print(f"Contact keys: {contact_keys}")
+
+# ── Database statistics ────────────────────────────────────────
+stats = db.stats()
+print(f"\nDatabase stats:")
+print(f"  Key count: {stats['key_count']}")
+print(f"  Disk size: {stats['disk_size_bytes']} bytes")
+print(f"  Index memory: ~{stats['index_memory_estimate']} bytes")
+print(f"  Expired keys: {stats['expired_keys']}")
+
+# ── Backup/Restore ─────────────────────────────────────────────
+backup = db.export_json()
+print(f"\nExported {len(backup)} entries for backup")
+
+# List all keys
 keys = sorted(db.keys())
 print(f"All keys: {keys}")
 

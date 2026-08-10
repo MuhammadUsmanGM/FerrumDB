@@ -6,7 +6,60 @@ All notable changes to FerrumDB will be documented in this file.
 
 ---
 
-## [0.2.0] — 2026-05-23
+## [0.2.1] — 2026-08-10
+
+### Added
+- **Encrypted file caching** — `EncryptedFileSystem::read_at` now caches decrypted file contents. O(1) reads after first access instead of O(n) on every read. Cache is invalidated on writes, renames, and deletes.
+- **CRC32 checksums** — Every log record now includes a 4-byte CRC32 checksum for early corruption detection. Format: `[len: u64][crc32: u32][data]`. Clear error messages on mismatch.
+- **`exists()` method** — O(1) key existence check without disk read. Respects TTL expiry.
+- **`stats()` method** — Returns `DbStats` with key_count, disk_size_bytes, index_memory_estimate, expired_keys.
+- **`keys_with_prefix()` method** — Prefix scanning for common patterns like `user:*`, `session:*`.
+- **`export_json()` / `import_json()`** — Backup/restore utility for data migration.
+- **Auto-compaction threshold** — Configurable in `Config::with_auto_compact()`. Checks every 100 writes using `try_lock()` to avoid contention.
+- **Python native dicts** — `get()` now returns Python dicts instead of JSON strings.
+- **Python new methods** — `exists()`, `stats()`, `keys_with_prefix()` added to Python bindings.
+- **Node.js new methods** — `exists()`, `stats()`, `keysWithPrefix()`, `exportJson()`, `importJson()` added to Node.js bindings.
+
+### Changed
+- **DRY FsyncPolicy parsing** — Consolidated into `FsyncPolicy::parse()` method. Removed duplicate code in lib.rs and main.rs.
+- **Error handling** — Replaced all `unwrap()` calls in io.rs with proper error handling using `map_err()`.
+- **#[must_use] annotations** — Added to `set()`, `set_ex()`, and `delete()` return types.
+- **Updated examples** — All examples now demonstrate new v0.2.1 features.
+
+### Fixed
+- **EncryptedFileSystem cache invalidation** — Cache is now properly invalidated after writes to prevent stale reads.
+- **Double read optimization** — `read_value_at` now reads CRC32 + data in a single I/O operation instead of two.
+- **Auto-compaction lock contention** — Uses `try_lock()` instead of blocking on every write.
+
+---
+
+## [0.2.0] — 2026-08-10
+
+### Added
+- **CRC32 checksums** — Every log record now includes a 4-byte CRC32 checksum for early corruption detection. Format: `[len: u64][crc32: u32][data]`. Clear error messages on mismatch.
+- **Encrypted file caching** — `EncryptedFileSystem::read_at` now caches decrypted file contents. O(1) reads after first access instead of O(n) on every read. Cache is invalidated on writes, renames, and deletes.
+- **`exists()` method** — O(1) key existence check without disk read. Respects TTL expiry.
+- **`stats()` method** — Returns `DbStats` with key_count, disk_size_bytes, index_memory_estimate, expired_keys.
+- **`keys_with_prefix()` method** — Prefix scanning for common patterns like `user:*`, `session:*`.
+- **`export_json()` / `import_json()`** — Backup/restore utility for data migration.
+- **Auto-compaction threshold** — Configurable in `Config::with_auto_compact()`. Checks every 100 writes using `try_lock()` to avoid contention.
+- **Python native dicts** — `get()` now returns Python dicts instead of JSON strings.
+- **Python new methods** — `exists()`, `stats()`, `keys_with_prefix()` added to Python bindings.
+- **Node.js new methods** — `exists()`, `stats()`, `keysWithPrefix()`, `exportJson()`, `importJson()` added to Node.js bindings.
+
+### Changed
+- **DRY FsyncPolicy parsing** — Consolidated into `FsyncPolicy::parse()` method. Removed duplicate code in lib.rs and main.rs.
+- **Error handling** — Replaced all `unwrap()` calls in io.rs with proper error handling using `map_err()`.
+- **#[must_use] annotations** — Added to `set()`, `set_ex()`, and `delete()` return types.
+
+### Fixed
+- **EncryptedFileSystem cache invalidation** — Cache is now properly invalidated after writes to prevent stale reads.
+- **Double read optimization** — `read_value_at` now reads CRC32 + data in a single I/O operation instead of two.
+- **Auto-compaction lock contention** — Uses `try_lock()` instead of blocking on every write.
+
+---
+
+## [0.1.4] — 2026-05-23
 
 ### Added
 - **Linux x86_64 distribution** — pre-built artifacts published on every `v*` tag:

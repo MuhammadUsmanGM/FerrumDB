@@ -46,7 +46,7 @@ fn value_to_py(py: Python<'_>, val: Value) -> PyObject {
         }
         Value::Object(map) => {
             // Convert to native Python dict
-            let dict = pyo3::types::PyDict::new(py);
+            let dict = pyo3::types::PyDict::new_bound(py);
             for (k, v) in map {
                 dict.set_item(&k, value_to_py(py, v)).unwrap();
             }
@@ -237,7 +237,7 @@ impl PyFerrumDB {
     /// ```
     pub fn stats(&self, py: Python<'_>) -> PyResult<PyObject> {
         let py_stats = self.rt.block_on(self.engine.stats());
-        let dict = pyo3::types::PyDict::new(py);
+        let dict = pyo3::types::PyDict::new_bound(py);
         dict.set_item("key_count", py_stats.key_count)?;
         dict.set_item("disk_size_bytes", py_stats.disk_size_bytes)?;
         dict.set_item("index_memory_estimate", py_stats.index_memory_estimate)?;

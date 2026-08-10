@@ -6,27 +6,146 @@
 export type FerrumDB = FerrumDb
 /** The main FerrumDB class for Node.js. */
 export declare class FerrumDb {
-  /** Open a FerrumDB database at the given path. Options: { encryptionKey: string } */
-  static open(path: string, options?: { encryptionKey?: string }): FerrumDb
-  /** Get a value by key. Returns the value or null if not found. */
+  /**
+   * Open a FerrumDB database at the given path.
+   *
+   * Options (optional):
+   * - `encryptionKey` — a 32-character string for AES-256-GCM encryption at rest.
+   *
+   * ```js
+   * const db = FerrumDB.open("myapp.db");
+   * const encrypted = FerrumDB.open("secure.db", { encryptionKey: "my_super_secret_key_32_bytes_!!?" });
+   * ```
+   */
+  static open(path: string, options?: any | undefined | null): FerrumDb
+  /**
+   * Get a value by key. Returns the value or null if not found.
+   *
+   * ```js
+   * const val = db.get("user:1");
+   * ```
+   */
   get(key: string): unknown
-  /** Set a key to a JSON-serializable value. */
+  /**
+   * Set a key to a JSON-serializable value.
+   *
+   * ```js
+   * db.set("user:1", { name: "alice", role: "admin" });
+   * db.set("counter", 42);
+   * ```
+   */
   set(key: string, value: unknown): void
-  /** Set a key with a TTL (time-to-live) in seconds. Auto-expires after the duration. */
+  /**
+   * Set a key with a TTL (time-to-live) in seconds. The key auto-expires after the given duration.
+   *
+   * ```js
+   * db.setEx("session:abc", { token: "xyz" }, 60); // expires in 60 seconds
+   * ```
+   */
   setEx(key: string, value: unknown, ttlSeconds: number): void
-  /** Delete a key. Returns true if it existed, false if not found. */
+  /**
+   * Delete a key. Returns true if it existed, false if not found.
+   *
+   * ```js
+   * const deleted = db.delete("user:1");
+   * ```
+   */
   delete(key: string): boolean
-  /** List all existing keys in the database. */
+  /**
+   * List all existing keys in the database.
+   *
+   * ```js
+   * const keys = db.keys();
+   * ```
+   */
   keys(): Array<string>
-  /** Return the total number of entries. */
+  /**
+   * Return the total number of entries.
+   *
+   * ```js
+   * const count = db.count();
+   * ```
+   */
   count(): number
-  /** Launch Ferrum Studio web dashboard. Runs in the background. */
-  startStudio(port?: number): void
-  /** Create a secondary index on a specific JSON field. */
+  /**
+   * Launch Ferrum Studio web dashboard on the given port.
+   * Runs in the background — your app continues normally.
+   *
+   * ```js
+   * db.startStudio(7474); // opens http://localhost:7474
+   * ```
+   */
+  startStudio(port?: number | undefined | null): void
+  /**
+   * Create a secondary index on a specific JSON field.
+   *
+   * ```js
+   * db.createIndex("role");
+   * ```
+   */
   createIndex(field: string): void
-  /** Find all keys where the given field matches the given value. */
+  /**
+   * Find all keys where the given field matches the given value.
+   *
+   * ```js
+   * db.createIndex("role");
+   * const admins = db.find("role", "admin");
+   * ```
+   */
   find(field: string, value: string): Array<string>
-  /** Commit a transaction atomically. */
+  /**
+   * Check if a key exists without reading its value.
+   *
+   * ```js
+   * if (db.exists("user:1")) {
+   *     console.log("User exists!");
+   * }
+   * ```
+   */
+  exists(key: string): boolean
+  /**
+   * Get all keys that start with a prefix.
+   *
+   * ```js
+   * const userKeys = db.keysWithPrefix("user:");
+   * ```
+   */
+  keysWithPrefix(prefix: string): Array<string>
+  /**
+   * Get database statistics.
+   *
+   * ```js
+   * const stats = db.stats();
+   * console.log(`Keys: ${stats.keyCount}, Disk: ${stats.diskSizeBytes} bytes`);
+   * ```
+   */
+  stats(): any
+  /**
+   * Export all key-value pairs as a JSON array.
+   *
+   * ```js
+   * const backup = db.exportJson();
+   * ```
+   */
+  exportJson(): any
+  /**
+   * Import key-value pairs from a JSON array.
+   *
+   * ```js
+   * const count = db.importJson(backup);
+   * ```
+   */
+  importJson(entries: any): number
+  /**
+   * Commit a transaction atomically.
+   *
+   * ```js
+   * const tx = new Transaction();
+   * tx.set("key1", { value: 1 });
+   * tx.set("key2", { value: 2 });
+   * db.commit(tx);
+   * ```
+   */
   commit(tx: Transaction): void
 }
 /** A transaction builder. Use with `db.commit(tx)`. */
@@ -35,7 +154,13 @@ export declare class Transaction {
   constructor()
   /** Stage a SET operation. */
   set(key: string, value: unknown): void
-  /** Stage a SET operation with TTL in seconds. */
+  /**
+   * Stage a SET operation with TTL in seconds.
+   *
+   * ```js
+   * tx.setEx("session:abc", { token: "xyz" }, 60);
+   * ```
+   */
   setEx(key: string, value: unknown, ttlSeconds: number): void
   /** Stage a DELETE operation. */
   delete(key: string): void

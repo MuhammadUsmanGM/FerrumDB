@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <strong>A high-performance, embedded document database written from scratch in Rust.</strong><br/>
+  <strong>An embedded document database written from scratch in Rust.</strong><br/>
   No server. No config files. No migrations. Open a file and go.
 </p>
 
@@ -18,7 +18,7 @@
 
 ## What is FerrumDB?
 
-FerrumDB is an embedded key-value database engine built in Rust, designed for applications that need fast local persistence without the overhead of a server process. It is inspired by Bitcask and implements a custom binary log format, in-memory indexing, AES-256-GCM encryption at rest, atomic transactions, and a live web dashboard — all in ~1,000 lines of safe, async Rust.
+FerrumDB is an embedded key-value database engine built in Rust, for applications that need local persistence without running a server process. It is inspired by Bitcask and implements a custom binary log format, in-memory indexing, AES-256-GCM encryption at rest, atomic transactions, and a live web dashboard — all in ~1,000 lines of safe, async Rust.
 
 It ships Python bindings via PyO3 (`pip install ferrumdb`) and Node.js bindings via NAPI-RS (`npm install ferrumdb`).
 
@@ -78,10 +78,10 @@ FerrumDB was built ground-up without using an existing storage library. Every la
 **Key design decisions:**
 
 - **Bitcask AOF**: Writes are append-only (fast, sequential I/O). The in-memory index is the source of truth for reads. On startup, the engine replays the log to rebuild state — making recovery deterministic and crash-safe.
-- **Pluggable `AsyncFileSystem` trait**: The I/O layer is fully abstracted. `DiskFileSystem` and `EncryptedFileSystem` implement the same trait — swapped via the decorator pattern. This makes the storage engine 100% testable without touching disk.
+- **Pluggable `AsyncFileSystem` trait**: The I/O layer is fully abstracted. `DiskFileSystem` and `EncryptedFileSystem` implement the same trait — swapped via the decorator pattern. This lets tests run the storage engine without touching disk.
 - **AES-256-GCM per block**: Each binary record is individually encrypted with a cryptographically random 12-byte nonce. The nonce is stored alongside the ciphertext. GCM authentication tags detect any file tampering.
 - **Tokio async throughout**: Reads use `RwLock` (many concurrent readers), writes serialize via write lock. Metrics use `AtomicU64` — no lock contention on the hot path.
-- **Log compaction**: A background `compact()` rewrites only live (non-expired, non-deleted) records to a temp file, then swaps atomically via `rename()` — POSIX-atomic, no data loss possible.
+- **Log compaction**: A background `compact()` rewrites only live (non-expired, non-deleted) records to a temp file, then swaps atomically via `rename()` — which is atomic on POSIX systems.
 
 ---
 
@@ -102,7 +102,7 @@ FerrumDB was built ground-up without using an existing storage library. Every la
 
 ## 📊 Performance
 
-Benchmarked with [Criterion](https://github.com/bheisler/criterion.rs) on an append-only log with `FsyncPolicy::Never` (max throughput):
+Example numbers from the [Criterion](https://github.com/bheisler/criterion.rs) benchmarks in `benches/`, run with `FsyncPolicy::Never` (no fsync, so this is the fastest and least durable setting). Your hardware and fsync policy will change these numbers — run `cargo bench` to measure on your own machine:
 
 | Operation | Performance |
 |---|---|
@@ -112,7 +112,6 @@ Benchmarked with [Criterion](https://github.com/bheisler/criterion.rs) on an app
 | 100 concurrent `SET`s (Tokio tasks) | ~3–8 ms |
 | Secondary index query (100 docs) | < 1 µs |
 
-> Run benchmarks yourself: `cargo bench`
 
 ---
 

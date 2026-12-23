@@ -1,4 +1,4 @@
-# ⚡ FerrumDB
+# FerrumDB
 
 <p align="center">
   <img src="https://img.shields.io/badge/Rust-000000?style=for-the-badge&logo=rust&logoColor=white" />
@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <strong>An embedded document database written from scratch in Rust.</strong><br/>
-  No server. No config files. No migrations. Open a file and go.
+  <strong>Embedded key-value database in Rust, with Python and Node.js bindings.</strong><br/>
+  Runs in-process and stores data in a local file. No separate server.
 </p>
 
 ---
